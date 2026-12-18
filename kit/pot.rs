@@ -93,4 +93,8 @@ pub fn timeouts() -> u32 {
 pub fn stop() {
     CON.write(0x40);
     CON.write(0);
+    // Safety: one core, polled.
+    let s = unsafe { STATE.get() };
+    s.reading = false;
+    s.waited = 0;
 }

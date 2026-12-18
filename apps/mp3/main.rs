@@ -157,7 +157,7 @@ impl Sound {
         let to = match (self.gain, pot::value()) {
             (Some(_), Some(v)) => {
                 let v = (i32::from(v) - 8).max(0);
-                (v * v / 250).min(4096)
+                ((v * v * 262) >> 16).min(4096)
             }
             _ => from,
         };
@@ -168,8 +168,10 @@ impl Sound {
         let (sound, silence) = half.split_at_mut(2 * n);
         for (i, frame) in sound.chunks_exact_mut(2).enumerate() {
             let [left, right] = self.ring[(self.tail % RING) as usize];
-            // Dividing only while it moves, as decoding needs the time. 4096 is exactly << SAMPLE_SHIFT.
-            let g = if from == to { from } else { from + (to - from) * i as i32 / HALF_FRAMES as i32 };
+            // Shifts, not divisions: a division by a constant becomes a 64-bit multiply, which among the ring's 16-bit
+            // loads can corrupt a register at 360 MHz (felucca-bsp docs/CPU.md). The glide ends after 1024 of the
+            // half's frames. 4096 is exactly << SAMPLE_SHIFT.
+            let g = if from == to { from } else { from + (((to - from) * i.min(1024) as i32) >> 10) };
             frame[0] = (i32::from(left) * g) >> (12 - SAMPLE_SHIFT);
             frame[1] = (i32::from(right) * g) >> (12 - SAMPLE_SHIFT);
             self.tail = self.tail.wrapping_add(1);
