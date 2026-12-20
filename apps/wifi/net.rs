@@ -781,6 +781,17 @@ impl Radio {
         self.s.ip.dns
     }
 
+    /// The router DHCP gave, 0 with none.
+    pub fn gateway(&self) -> u32 {
+        self.s.ip.gw
+    }
+
+    /// Frames heard, data frames, ones for us, ones IP took, frames sent, send errors: since the address came.
+    pub fn counts(&self) -> [u32; 6] {
+        let c = self.s.count;
+        [c.frames, c.data, c.ours, c.ip, c.sent, c.send_errors]
+    }
+
     pub fn now_ms(&mut self) -> u32 {
         self.s.now_ms()
     }
@@ -824,6 +835,29 @@ impl Radio {
     pub fn udp_hook(&mut self, port: u16, hook: crate::wifi_ip::UdpRx) -> bool {
         self.s.ip.udp_rx = Some(hook);
         self.s.ip.bind(port)
+    }
+
+    /// The router's MAC by ARP, asked up to 4 times, a second each: true once known. Without it, what goes off the
+    /// network is sent to the access point's own address, which a router whose LAN address differs (a FRITZ!Box)
+    /// drops. A server never needed it: its client's ARP request taught it. (apps/hubcheck's.)
+    #[allow(dead_code)]
+    pub fn resolve_gateway(&mut self) -> bool {
+        let gw = self.s.ip.gw;
+        if gw == 0 {
+            return false;
+        }
+        for _ in 0..4 {
+            if self.s.ip.knows(gw) {
+                return true;
+            }
+            self.send(|s, b| s.ip.arp_request(gw, b));
+            let t0 = self.s.now_ms();
+            while !self.s.ip.knows(gw) && self.s.now_ms().wrapping_sub(t0) < 1000 {
+                self.serve(16, &mut |_, _, _| {}, &mut |_, _, _, _| {});
+                app::feed();
+            }
+        }
+        self.s.ip.knows(gw)
     }
 
     /// Whether the access point told us to go since take_tcp().

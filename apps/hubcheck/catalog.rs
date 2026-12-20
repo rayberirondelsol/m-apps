@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! thefirmwarehub.com's catalog.json, read as it comes in, a piece at a time: it's 1.4 MB, far more than the RAM. Of
 //! the entries in its "firmwares" list, only those for the FM-1 whose id or name is a slot's name (letters and digits
-//! alone, case ignored) are kept, with their name, version, date and chip.
+//! alone, case ignored) are kept, with their name, version, date, chip, and package (its path on the hub, its sha256).
 //!
 //! Only as much JSON as that needs: strings (escapes kept as written), objects and arrays nested to 31, and the rest
 //! (numbers, true, false, null) passed over.
@@ -56,12 +56,44 @@ pub struct Found {
     pub version: Text<24>,
     pub date: Text<10>,
     pub chip: Text<4>,
+    /// The package's path on the hub ("fw/NAME.fwsc"), and its SHA-256 in hex: empty when the hub has none.
+    pub pkg: Text<48>,
+    pub sha256: Text<64>,
 }
 
 impl Found {
     pub const fn new() -> Self {
-        Found { hit: false, by_id: false, name: Text::new(), version: Text::new(), date: Text::new(), chip: Text::new() }
+        Found {
+            hit: false, by_id: false, name: Text::new(), version: Text::new(), date: Text::new(), chip: Text::new(),
+            pkg: Text::new(), sha256: Text::new(),
+        }
     }
+}
+
+/// The package's file name, from its path on the hub: "fw/" and a name of letters, digits, '.', '-', '_' and '+' ending in
+/// ".fwsc", as Slots lists them. None for anything else (it's the network's word, and a path on the card).
+pub fn pkg_file(pkg: &[u8]) -> Option<&[u8]> {
+    let name = pkg.strip_prefix(b"fw/")?;
+    let ok = |c: &u8| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b'+');
+    if name.len() < 6 || name.len() > 40 || name[0] == b'.' || !name.iter().all(ok)
+        || !name[name.len() - 5..].eq_ignore_ascii_case(b".fwsc")
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// A SHA-256 as 64 hex digits, either case.
+pub fn hex32(s: &[u8]) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = [0u8; 32];
+    for (k, o) in out.iter_mut().enumerate() {
+        *o = digit(s[2 * k])? << 4 | digit(s[2 * k + 1])?;
+    }
+    Some(out)
 }
 
 const ID: u8 = 1;
@@ -70,6 +102,8 @@ const VERSION: u8 = 3;
 const DATE: u8 = 4;
 const CHIP: u8 = 5;
 const DEVICES: u8 = 6;
+const PKG: u8 = 7;
+const SHA256: u8 = 8;
 
 pub struct Scan<'a> {
     slots: &'a [Text<40>],
@@ -86,12 +120,14 @@ pub struct Scan<'a> {
     /// The root's member open (depth 1's key) is "firmwares"; depth 3's last key, as a field.
     in_firmwares: bool,
     field: u8,
-    val: Text<40>,
+    val: Text<64>,
     id: Text<40>,
     name: Text<40>,
     version: Text<24>,
     date: Text<10>,
     chip: Text<4>,
+    pkg: Text<48>,
+    sha256: Text<64>,
     fm1: bool,
     pub entries: u32,
 }
@@ -102,7 +138,8 @@ impl<'a> Scan<'a> {
         Scan {
             slots, found, depth: 0, arrays: 0, in_string: false, escape: false, value_next: false, is_key: false,
             key: Text::new(), in_firmwares: false, field: 0, val: Text::new(), id: Text::new(), name: Text::new(),
-            version: Text::new(), date: Text::new(), chip: Text::new(), fm1: false, entries: 0,
+            version: Text::new(), date: Text::new(), chip: Text::new(), pkg: Text::new(), sha256: Text::new(), fm1: false,
+            entries: 0,
         }
     }
 
@@ -162,6 +199,8 @@ impl<'a> Scan<'a> {
             self.version.n = 0;
             self.date.n = 0;
             self.chip.n = 0;
+            self.pkg.n = 0;
+            self.sha256.n = 0;
             self.fm1 = false;
         }
         if self.depth == 3 && array && self.in_firmwares {
@@ -201,6 +240,8 @@ impl<'a> Scan<'a> {
                 b"version" => VERSION,
                 b"date" => DATE,
                 b"chip" => CHIP,
+                b"pkg" => PKG,
+                b"sha256" => SHA256,
                 _ => 0,
             };
             let v = self.val;
@@ -210,6 +251,8 @@ impl<'a> Scan<'a> {
                 VERSION => self.version.set(v.get()),
                 DATE => self.date.set(v.get()),
                 CHIP => self.chip.set(v.get()),
+                PKG => self.pkg.set(v.get()),
+                SHA256 => self.sha256.set(v.get()),
                 _ => {}
             }
         } else if self.depth == 4 && self.field == DEVICES && self.val.get() == DEVICE {
@@ -233,6 +276,8 @@ impl<'a> Scan<'a> {
                 f.version.set(self.version.get());
                 f.date.set(self.date.get());
                 f.chip.set(self.chip.get());
+                f.pkg.set(self.pkg.get());
+                f.sha256.set(self.sha256.get());
             }
         }
     }

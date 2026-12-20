@@ -185,8 +185,35 @@ fn mdns() {
     check!(ip.udp_datagram(&tx[..n]).map(|(.., dp, p)| (dp, p.to_vec())) == Some((MDNS_PORT, b"an answer".to_vec())));
 }
 
+/// A client asks who the router is: a broadcast request from us for its address, whose reply teaches its MAC.
+fn arp_request() {
+    let mut ip = WifiIp::new(MAC, AP, None);
+    ip.ip = US;
+    let mut tx = vec![0u8; 2048];
+    let n = ip.arp_request(THEM, &mut tx) as usize;
+    check!(n == 32 + 28);
+    check!(tx[4..10] == AP && tx[10..16] == MAC && tx[16..22] == [0xFF; 6] && tx[30..32] == [8, 6]);
+    let a = &tx[32..n];
+    check!(a[6..8] == [0, 1] && a[8..14] == MAC && a[14..18] == US.to_be_bytes() && a[24..28] == THEM.to_be_bytes());
+    check!(!ip.knows(THEM));
+    let mut f = vec![0x08, 0x02, 0, 0];
+    f.extend_from_slice(&MAC);
+    f.extend_from_slice(&AP);
+    f.extend_from_slice(&PEER);
+    f.extend_from_slice(&[0, 0, 0xAA, 0xAA, 3, 0, 0, 0, 8, 6, 0, 1, 8, 0, 6, 4, 0, 2]);
+    f.extend_from_slice(&PEER);
+    f.extend_from_slice(&THEM.to_be_bytes());
+    f.extend_from_slice(&MAC);
+    f.extend_from_slice(&US.to_be_bytes());
+    check!(ip.early_filter(&f));
+    let mut m = 0u32;
+    ip.rx_frame(&f, 0, &mut tx, &mut m);
+    check!(ip.knows(THEM));
+}
+
 fn main() {
     tcp_segments();
+    arp_request();
     tcp_out();
     mdns();
     if FAILED.load(Ordering::Relaxed) {

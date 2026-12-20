@@ -210,7 +210,7 @@ fn scan(raw: &[u8], piece: usize) -> (u16, u32, Vec<catalog::Found>, u32) {
 }
 
 fn http_framings() {
-    let body = br#"{"x":[{"id":"q"}],"firmwares":[{"id":"sloop","name":"SLOOP","devices":["m-vave-fm-1"],"hid":{"id":"no"},"version":"2.8.5","date":"2026-11-04","chip":"new"},{"id":"x0x","devices":["other"],"version":"9"}]}"#;
+    let body = br#"{"x":[{"id":"q"}],"firmwares":[{"id":"sloop","name":"SLOOP","devices":["m-vave-fm-1"],"hid":{"id":"no"},"version":"2.8.5","date":"2026-11-04","chip":"new","pkg":"fw/sloop-2.8.5.fwsc","size":610076,"sha256":"b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67"},{"id":"x0x","devices":["other"],"version":"9"}]}"#;
     let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
     for p in body.chunks(37) {
         chunked.extend_from_slice(format!("{:x};x=y\r\n", p.len()).as_bytes());
@@ -227,6 +227,7 @@ fn http_framings() {
             check!(status == 200 && n as usize == body.len() && entries == 2);
             check!(found[8].hit && found[8].version.get() == b"2.8.5" && found[8].chip.get() == b"new");
             check!(found[8].name.get() == b"SLOOP" && found[8].date.get() == b"2026-11-04");
+            check!(found[8].pkg.get() == b"fw/sloop-2.8.5.fwsc" && found[8].sha256.n == 64);
             check!(!found[9].hit && !found[10].hit); // x0x isn't for the FM-1 here
         }
     }
@@ -242,10 +243,23 @@ fn real_catalog() {
     for (n, f) in SLOTS.iter().zip(&found) {
         println!("  {n:15} {} {} {} {} {}", f.hit, String::from_utf8_lossy(f.name.get()), String::from_utf8_lossy(f.version.get()),
             String::from_utf8_lossy(f.date.get()), String::from_utf8_lossy(f.chip.get()));
+        println!("    pkg {} sha {}", String::from_utf8_lossy(f.pkg.get()), f.sha256.n);
     }
     check!(found[..10].iter().all(|f| f.hit) && !found[10].hit);
+    check!(found[..10].iter().all(|f| catalog::pkg_file(f.pkg.get()).is_some() && catalog::hex32(f.sha256.get()).is_some()));
     let (_, _, again, _) = scan(&raw, 1);
     check!(again.iter().zip(&found).all(|(a, b)| a.version.get() == b.version.get()));
+}
+
+fn package_names() {
+    check!(catalog::pkg_file(b"fw/sloop-2.8.5.fwsc") == Some(&b"sloop-2.8.5.fwsc"[..]));
+    check!(catalog::pkg_file(b"fw/Amb_1.FWSC").is_some());
+    for bad in [&b"sloop.fwsc"[..], b"fw/../x.fwsc", b"fw/a/b.fwsc", b"fw/.fwsc", b"fw/x.bin", b"fw/a b.fwsc", b"/fw/x.fwsc"] {
+        check!(catalog::pkg_file(bad).is_none());
+    }
+    let h = catalog::hex32(b"b0446effb840740a3aa5c386ce004e79334e4f833d48d82a9eb5edbfde92ae67").unwrap();
+    check!(h[0] == 0xb0 && h[31] == 0x67);
+    check!(catalog::hex32(b"b0446e").is_none() && catalog::hex32(&[b'g'; 64]).is_none());
 }
 
 fn dns_answer() {
@@ -267,6 +281,7 @@ fn dns_answer() {
 }
 
 fn main() {
+    package_names();
     dns_answer();
     vectors();
     http_framings();

@@ -515,6 +515,24 @@ impl WifiIp {
         (off + 28) as u32
     }
 
+    /// Who has ip? A broadcast ARP request: the answer fills the cache. A client needs its router's MAC before it
+    /// sends anything off the network; a server learns it from the request it answers.
+    pub fn arp_request(&mut self, ip: u32, tx: &mut [u8]) -> u32 {
+        let off = self.build_80211_data_hdr(&[0xFF; 6], 0x0806, tx);
+        let a = &mut tx[off..off + 28];
+        a[..8].copy_from_slice(&[0, 1, 8, 0, 6, 4, 0, 1]);
+        a[8..14].copy_from_slice(&self.mac);
+        write_u32_be(&mut a[14..], self.ip);
+        a[18..24].fill(0);
+        write_u32_be(&mut a[24..], ip);
+        (off + 28) as u32
+    }
+
+    /// Whether ip's MAC is known.
+    pub fn knows(&self, ip: u32) -> bool {
+        self.arp_lookup(ip).is_some()
+    }
+
     /// Processes an incoming 802.11 Data frame (LLC/SNAP encapsulated ARP, IPv4/UDP). Delivers the datagrams of bound
     /// ports to udp_rx. If a response frame (ARP reply, DHCP request) is generated, writes it to tx and sets tx_len,
     /// returning 1; returns 0 if consumed, -1 if ignored or in error.
