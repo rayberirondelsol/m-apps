@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! apps/share/tcp.rs on a computer, against a small client written here: a simulated network that loses, delays and
 //! reorders segments both ways, data echoed back through the server, and the edges (a closed port, a bad checksum, a
-//! full table, a quiet connection pushed out, an idle one dropped, odd options).
+//! full table, a quiet connection pushed out, an idle one dropped, odd options), and the client's active open.
 #[allow(dead_code)]
 #[path = "../apps/share/tcp.rs"]
 mod tcp;
@@ -537,7 +537,59 @@ fn edges() {
     check!(w.sent.len() == 2 && t.c.iter().all(|k| k.state == State::Free));
 }
 
+/// The client side (apps/hubcheck): a SYN offering MSS, SACK and timestamps, sent again when lost, the SYN-ACK
+/// making it Established, data both ways; a reset refusing it, and no answer at all.
+fn client() {
+    let mut t = server();
+    t.listen(49200, 1460, 1460);
+    let mut w = out();
+    let i = t.connect(&mut w, 0, THEM, 443).unwrap();
+    check!(t.c[i].state == State::SynSent && w.sent.len() == 1);
+    let g = read(&w.sent[0]);
+    check!(g.flags == SYN && g.sport == 49200 && g.dport == 443 && g.mss == Some(1460) && g.sack_ok && g.ts.is_some());
+    let mut w = out();
+    t.poll(&mut w, 100);
+    check!(w.sent.is_empty());
+    t.poll(&mut w, 300);
+    check!(w.sent.len() == 1 && read(&w.sent[0]).flags == SYN && read(&w.sent[0]).seq == g.seq);
+    let mut w = out();
+    t.rx(&mut w, 310, THEM, US, &segment(443, 49200, 9000, g.seq.wrapping_add(1), SYN | ACK, 65535, &[2, 4, 5, 0xB4], &[]));
+    check!(t.c[i].state == State::Established);
+    check!(w.sent.len() == 1 && read(&w.sent[0]).flags == ACK && read(&w.sent[0]).ack == 9001);
+    check!(read(&w.sent[0]).ts.is_none()); // the peer didn't offer them
+    check!(t.write(i, b"GET") == 3);
+    let mut w = out();
+    t.poll(&mut w, 320);
+    check!(w.sent.len() == 1 && read(&w.sent[0]).data == b"GET" && read(&w.sent[0]).seq == g.seq.wrapping_add(1));
+    let mut w = out();
+    t.rx(&mut w, 330, THEM, US, &segment(443, 49200, 9001, g.seq.wrapping_add(4), ACK, 65535, &[], b"hello"));
+    check!(t.avail(i) == 5);
+    // A wrong ACK to our SYN: a reset, the connection waiting on.
+    let mut t2 = server();
+    t2.listen(49201, 1460, 1460);
+    let mut w = out();
+    let j = t2.connect(&mut w, 0, THEM, 443).unwrap();
+    let g2 = read(&w.sent[0]);
+    let mut w = out();
+    t2.rx(&mut w, 1, THEM, US, &segment(443, 49201, 7, g2.seq.wrapping_add(9), SYN | ACK, 100, &[], &[]));
+    check!(t2.c[j].state == State::SynSent && w.sent.len() == 1 && read(&w.sent[0]).flags == RST);
+    // Refused.
+    let mut w = out();
+    t2.rx(&mut w, 2, THEM, US, &segment(443, 49201, 0, g2.seq.wrapping_add(1), RST | ACK, 0, &[], &[]));
+    check!(t2.c[j].state == State::Free && w.sent.is_empty());
+    // No answer: given up after its retries.
+    let mut t3 = server();
+    t3.listen(49202, 1460, 1460);
+    let mut w = out();
+    let k = t3.connect(&mut w, 0, THEM, 443).unwrap();
+    for ms in (0..60_000).step_by(100) {
+        t3.poll(&mut w, ms);
+    }
+    check!(t3.c[k].state == State::Free);
+}
+
 fn main() {
+    client();
     edges();
     transfers();
     if FAILED.load(Ordering::Relaxed) {

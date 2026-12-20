@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Charles Vestal
-//! A small TCP, the server side only, for the own IP layer (apps/wifi/wifi_ip.rs): one port listened on, up to CONNS
-//! connections, each with a receive ring and a send ring of its own. Written from RFC 9293; ported from fm1-base's
+//! A small TCP for the own IP layer (apps/wifi/wifi_ip.rs): one port listened on, up to CONNS connections, each with a
+//! receive ring and a send ring of its own; or, for a client (apps/hubcheck), connections made from that port. Written from RFC 9293; ported from fm1-base's
 //! wifi/wifi_tcp.c (the same author), which was tested against Linux's TCP with frames lost and on an FM-1.
 //! - in: segments in order, and one block beyond a gap, kept in the receive ring's free part and told by SACK when the
 //!   peer offers it; the window is the receive ring's free space; the MSS option read
 //! - out: the send ring from its unacknowledged start, as much as the peer's window and MSS allow; a timeout sends again
 //!   from the start (go-back-N, the timeout doubling: 250 ms to 4 s), so does a third duplicate ACK
 //! - timestamps (RFC 7323) when the peer offers them, so it can time a segment sent again and keep its timeout short
-//! - not: window scaling, SACK's sending side, urgent data, an active open, TIME_WAIT
+//! - an active open ([`Tcp::connect`]), offering SACK and timestamps in its SYN, for a client
+//! - not: window scaling, SACK's sending side, urgent data, TIME_WAIT
 //!
 //! No clock of its own: the caller says the time (ms) at each rx() and poll(). Segments go out through [`Wire`].
 
@@ -84,6 +85,8 @@ pub trait Wire {
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
     Free,
+    /// Our SYN sent (connect()).
+    SynSent,
     SynRcvd,
     Established,
     /// The peer closed its side: what it sent can still be read.
@@ -328,6 +331,40 @@ impl Tcp {
         }
     }
 
+    fn send_syn(&mut self, w: &mut dyn Wire, i: usize) {
+        let mut s = self.seg(i, self.c[i].iss, F_SYN);
+        s.syn_opts = true;
+        self.out(w, &s, Some(i), 0, 0);
+    }
+
+    /// An active open from our port (listen() set it, and the MSS) to rip:rport, at ms: the connection's slot, or None
+    /// with every slot taken. It's Established once the peer answers; poll() sends the SYN again until then.
+    #[allow(dead_code)] // apps/hubcheck's; Card Share only listens
+    pub fn connect(&mut self, w: &mut dyn Wire, ms: u32, rip: u32, rport: u16) -> Option<usize> {
+        let i = self.c.iter().position(|c| c.state == State::Free)?;
+        self.ms = ms;
+        self.num = self.num.wrapping_add(1).max(1);
+        let iss = self.rand.map_or(0x1234_5678, |r| r());
+        let num = self.num;
+        let c = &mut self.c[i];
+        c.clear();
+        c.state = State::SynSent;
+        c.rip = rip;
+        c.rport = rport;
+        c.num = num;
+        c.iss = iss;
+        c.snd_una = iss;
+        c.snd_nxt = iss.wrapping_add(1);
+        c.snd_max = c.snd_nxt;
+        c.ts_ok = true; // offered in the SYN, kept if the peer offers them too
+        c.sack_ok = true;
+        c.rto_ms = RTO_FIRST;
+        c.arm(ms);
+        c.heard = ms;
+        self.send_syn(w, i);
+        Some(i)
+    }
+
     /// A reset to the peer, the slot free.
     fn reset(&mut self, w: &mut dyn Wire, i: usize) {
         let mut s = self.seg(i, self.c[i].snd_nxt, F_RST | F_ACK);
@@ -430,6 +467,38 @@ impl Tcp {
             if c.ts_ok && opt_ts && !slt(tsval, c.ts_recent) && !sgt(seq, c.rcv_nxt) {
                 c.ts_recent = tsval;
             }
+        }
+        if self.c[i].state == State::SynSent {
+            let c = &mut self.c[i];
+            if flags & F_ACK != 0 && ack != c.iss.wrapping_add(1) {
+                if flags & F_RST == 0 {
+                    self.rst_reply(w, dport, src, sport, seq, ack, flags, dlen);
+                }
+                return;
+            }
+            if flags & F_RST != 0 {
+                if flags & F_ACK != 0 {
+                    c.state = State::Free; // refused
+                }
+                return;
+            }
+            if flags & (F_SYN | F_ACK) != F_SYN | F_ACK {
+                return; // (a simultaneous open isn't needed)
+            }
+            c.state = State::Established;
+            c.rcv_nxt = seq.wrapping_add(1);
+            c.snd_una = c.iss.wrapping_add(1);
+            c.snd_wnd = wnd;
+            c.ts_ok = opt_ts;
+            c.sack_ok = opt_sack;
+            c.ts_recent = tsval;
+            let m = mss.min(u32::from(self.mss_out)).saturating_sub(if opt_ts { 12 } else { 0 });
+            c.mss = m.max(64) as u16;
+            c.rto_on = false;
+            c.retries = 0;
+            c.rto_ms = RTO_FIRST;
+            self.send_ack(w, i);
+            return;
         }
         if self.c[i].state == State::SynRcvd {
             if flags & F_RST != 0 {
@@ -608,7 +677,7 @@ impl Tcp {
             if c.state == State::Free {
                 continue;
             }
-            if c.state == State::SynRcvd {
+            if c.state == State::SynRcvd || c.state == State::SynSent {
                 if c.due(ms) {
                     c.retries += 1;
                     if c.retries > SYN_RETRIES {
@@ -617,7 +686,11 @@ impl Tcp {
                     }
                     c.back_off();
                     c.arm(ms);
-                    self.send_synack(w, i);
+                    if c.state == State::SynSent {
+                        self.send_syn(w, i);
+                    } else {
+                        self.send_synack(w, i);
+                    }
                 }
                 continue;
             }
@@ -808,7 +881,7 @@ impl Tcp {
     pub fn close(&mut self, w: &mut dyn Wire, i: usize) {
         let c = &mut self.c[i];
         match c.state {
-            State::SynRcvd => self.reset(w, i),
+            State::SynRcvd | State::SynSent => self.reset(w, i),
             State::Established | State::CloseWait if !c.fin_queued => {
                 c.fin_queued = true;
                 c.fin_seq = c.snd_una.wrapping_add(c.tx_len);

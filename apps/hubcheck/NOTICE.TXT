@@ -1,0 +1,24 @@
+Hub Check, from m-apps: https://github.com/jvitkauskas/m-apps
+This file was built from @SOURCE@
+
+Hub Check's own code (apps/hubcheck: DNS, TLS 1.3 and its crypto, HTTP, the catalog) is MIT. Its X25519
+follows TweetNaCl's (public domain).
+
+These parts are MPL-2.0. Their source is in m-apps at the address above, and the MPL-2.0 is at
+https://mozilla.org/MPL/2.0/ and in the source as LICENSES/MPL-2.0.txt.
+- TCP (apps/share/tcp.rs), Copyright (C) 2026 Charles Vestal.
+- The radio's start-up and WiFi path (apps/wifi/bsp/), from w0ts/fm1-base
+  (https://github.com/w0ts/fm1-base) and felucca-bsp (https://github.com/hugelton/felucca-bsp),
+  and the WPA2 station, its crypto and the IP layer (apps/wifi/wifi_sta.rs, wifi_crypto.rs,
+  wifi_ip.rs), from Optimist (https://github.com/w0ts/optimist). Some are offered as
+  "GPL-3.0-only OR MPL-2.0" and are taken here under MPL-2.0.
+    Copyright (C) 2026 Henri David (hdavid), Optimist
+    Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+    Copyright (C) 2026 Charles Vestal
+- Joining a network (apps/wifi/net.rs), after fm1-base's device/wifi_own.c,
+  Copyright (C) 2026 Henri David (hdavid), Optimist.
+
+The list of networks (apps/wifi/wifilist.rs) and the hardware SHA-1 are MIT, Copyright (c) 2026
+Julius Vitkauskas.
+
+The radio's coexistence tables and calibration (Apache-2.0) are JieLi's; the licence is below.

@@ -19,7 +19,7 @@ MB := m-bootloader
 # The apps are Rust: the kit (kit/lib.rs) is a library, the drivers are m-bootloader's crate (m-bootloader/rust), and
 # each app is a crate of its own (apps/<app>/main.rs). rustc writes bitcode, and the linker optimises each app as one
 # program with the kit, the drivers and `core`, as it did the C.
-APPS := hello crashtest hangtest panictest filetest usbdisk slots tone mp3 jpeg wifi share
+APPS := hello crashtest hangtest panictest filetest usbdisk slots tone mp3 jpeg wifi share hubcheck
 # Built once more as universal apps, in build/any.
 UNIVERSAL_APPS := hello usbdisk slots mp3 wifi share
 # Rust's optimisation level: z, the smallest, with -inline-minsize-hint-threshold (pi32v2-llvm 23.1.6-2), as
@@ -208,6 +208,7 @@ picker_LICENSES := LICENSES/OFL-1.1-Barlow.txt
 unbrick_LICENSES := m-unbricker/web/LICENSES/DejaVu-fonts.txt
 wifi_LICENSES := LICENSES/Apache-2.0.txt LICENSES/OFL-1.1-Barlow.txt
 share_LICENSES := LICENSES/Apache-2.0.txt LICENSES/OFL-1.1-Barlow.txt
+hubcheck_LICENSES := LICENSES/Apache-2.0.txt
 notice = sed 's|@SOURCE@|$(SOURCE)|' apps/$(1)/NOTICE.TXT > $(2); for l in $($(1)_LICENSES); do printf '\n' >> $(2); cat $$l >> $(2); done
 
 # make card BOARD=smk37: build/smk37/card/MBOOT, the launcher and these apps in their folders, to copy to a card.

@@ -776,6 +776,11 @@ impl Radio {
         self.s.ip.ip
     }
 
+    /// The DNS server DHCP gave, 0 with none.
+    pub fn dns(&self) -> u32 {
+        self.s.ip.dns
+    }
+
     pub fn now_ms(&mut self) -> u32 {
         self.s.now_ms()
     }
@@ -812,6 +817,13 @@ impl Radio {
         self.s.ip.tcp = true;
         self.s.ip.mdns = true;
         self.s.lost = false;
+    }
+
+    /// Datagrams to a UDP port of ours to hook, as serve() and joining hand frames on, for a client (apps/hubcheck's
+    /// DNS): false with no port free.
+    pub fn udp_hook(&mut self, port: u16, hook: crate::wifi_ip::UdpRx) -> bool {
+        self.s.ip.udp_rx = Some(hook);
+        self.s.ip.bind(port)
     }
 
     /// Whether the access point told us to go since take_tcp().
